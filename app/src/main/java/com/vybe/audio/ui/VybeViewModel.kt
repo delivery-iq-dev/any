@@ -1,6 +1,14 @@
 package com.vybe.audio.ui
 
+import android.content.Context
 import android.net.Uri
+import com.vybe.audio.core.media.DspOfflineExporter
+import com.vybe.audio.core.media.DuplicateDetector
+import com.vybe.audio.core.media.MediaFileOperations
+import com.vybe.audio.data.local.dao.MediaManagementDao
+import com.vybe.audio.data.media.VideoMediaScanner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.vybe.audio.core.dsp.VybeDspAudioProcessor
@@ -34,7 +42,10 @@ class VybeViewModel @Inject constructor(
     private val playbackController: VybePlaybackController,
     private val dspProcessor: VybeDspAudioProcessor,
     private val extractor: VideoToAudioExtractor,
-    private val editorEngine: AudioEditorEngine
+    private val editorEngine: AudioEditorEngine,
+    private val mediaDao: MediaManagementDao,
+    private val videoScanner: VideoMediaScanner,
+    private val dspExporter: DspOfflineExporter
 ) : ViewModel() {
 
     val preferences: StateFlow<UserPreferences> = preferencesRepo.preferences
@@ -138,6 +149,193 @@ class VybeViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+
+    val videos: StateFlow<List<VideoItem>> = mediaDao.observeVideos()
+        .map { list -> list.map { it.toDomain() } }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val relationships: StateFlow<List<MediaRelationship>> = mediaDao.observeRelationships()
+        .map { list -> list.map { it.toDomain() } }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val exportedMedia: StateFlow<List<ExportedMediaEntity>> = mediaDao.observeExportedMedia()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    private val _duplicateGroups = MutableStateFlow<List<DuplicateGroup>>(emptyList())
+    val duplicateGroups: StateFlow<List<DuplicateGroup>> = _duplicateGroups.asStateFlow()
+
+    private val _activeVideo = MutableStateFlow<VideoItem?>(null)
+    val activeVideo: StateFlow<VideoItem?> = _activeVideo.asStateFlow()
+
+    private val _lastExportedPath = MutableStateFlow<String?>(null)
+    val lastExportedPath: StateFlow<String?> = _lastExportedPath.asStateFlow()
+
+    fun scanVideos() = viewModelScope.launch {
+        val count = videoScanner.scanVideos()
+        _statusMessage.value = "Indexed $count videos from device."
+    }
+
+    fun openVideoPlayer(video: VideoItem) {
+        _activeVideo.value = video
+    }
+
+    fun closeVideoPlayer() {
+        _activeVideo.value = null
+    }
+
+    fun continueVideoAsAudio(video: VideoItem, positionMs: Long) = viewModelScope.launch {
+        val rel = mediaDao.getRelationshipForVideo(video.id)
+        val track = rel?.let { r -> tracks.value.firstOrNull { it.id == r.trackId } }
+        if (track != null) {
+            _activeVideo.value = null
+            playTrack(track)
+            seekTo(positionMs)
+        } else {
+            _statusMessage.value = "No extracted audio linked to this video yet."
+        }
+    }
+
+    fun runDuplicateScan() = viewModelScope.launch {
+        val list = tracks.value
+        val hashes = withContext(Dispatchers.IO) {
+            val map = HashMap<Long, String>(list.size)
+            for (t in list) {
+                val h = DuplicateDetector.computeSha256(File(t.filePath))
+                if (h.isNotEmpty()) {
+                    map[t.id] = h
+                    trackDao.updateContentHash(t.id, h)
+                }
+            }
+            map
+        }
+        val groups = DuplicateDetector.detectAll(list, hashes)
+        _duplicateGroups.value = groups
+        _statusMessage.value = "Found ${groups.size} duplicate group(s)."
+    }
+
+    fun saveTrackMetadata(edit: TrackMetadataEdit) = viewModelScope.launch {
+        trackDao.updateMetadata(
+            trackId = edit.trackId,
+            title = edit.title,
+            artist = edit.artist,
+            album = edit.album,
+            albumArtist = edit.albumArtist,
+            genre = edit.genre,
+            year = edit.year,
+            trackNumber = edit.trackNumber,
+            discNumber = edit.discNumber,
+            composer = edit.composer,
+            copyright = edit.copyright,
+            comment = edit.comment,
+            bpm = edit.bpm,
+            customArtworkUri = edit.customArtworkUri
+        )
+        mediaDao.addEditHistory(
+            EditHistoryEntity(
+                trackId = edit.trackId,
+                action = "METADATA_EDIT",
+                details = "Updated title/artist/album metadata"
+            )
+        )
+        _statusMessage.value = "Metadata saved."
+    }
+
+    fun renameArtistEverywhere(oldName: String, newName: String) = viewModelScope.launch {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return@launch
+        trackDao.renameArtistEverywhere(oldName, clean)
+        mediaDao.upsertArtist(ArtistEntity(name = clean))
+        _statusMessage.value = "Renamed artist to $clean."
+    }
+
+    fun moveTracksToAlbum(trackIds: List<Long>, albumId: Long, albumTitle: String) = viewModelScope.launch {
+        trackDao.moveTracksToAlbum(trackIds, albumId, albumTitle)
+        _statusMessage.value = "Moved ${trackIds.size} track(s) to $albumTitle."
+    }
+
+    fun deleteTrack(context: Context, track: Track, deleteFromDevice: Boolean) = viewModelScope.launch {
+        var physicalDeleted = true
+        if (deleteFromDevice) {
+            physicalDeleted = withContext(Dispatchers.IO) {
+                MediaFileOperations.deletePhysicalFile(context, track.contentUri, track.filePath)
+            }
+        }
+        if (playbackState.value.currentTrack?.id == track.id) {
+            playbackController.togglePlayPause()
+        }
+        if (!deleteFromDevice || physicalDeleted) {
+            trackDao.deleteByIds(listOf(track.id))
+            _statusMessage.value = if (deleteFromDevice) "Deleted from device: ${track.title}" else "Removed from Vybe library."
+        } else {
+            _statusMessage.value = "Android prevented deleting the physical file."
+        }
+    }
+
+    fun renameTrackPhysicalFile(track: Track, newBaseName: String) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            MediaFileOperations.renamePhysicalFile(track.filePath, newBaseName)
+        }
+        result.onSuccess { file ->
+            trackDao.updateFilePath(track.id, file.absolutePath, Uri.fromFile(file).toString())
+            mediaDao.addEditHistory(EditHistoryEntity(trackId = track.id, action = "RENAME_FILE", details = file.name))
+            _statusMessage.value = "Renamed to ${file.name}"
+        }.onFailure { err ->
+            _statusMessage.value = err.localizedMessage ?: "Rename failed."
+        }
+    }
+
+    fun shareTrack(context: Context, track: Track) {
+        val ok = MediaFileOperations.shareFileViaSharesheet(context, track.filePath, track.format.mimeType)
+        if (!ok) _statusMessage.value = "Could not share this file."
+    }
+
+    fun shareFileByPath(context: Context, path: String, mimeType: String = "audio/wav") {
+        val ok = MediaFileOperations.shareFileViaSharesheet(context, path, mimeType)
+        if (!ok) _statusMessage.value = "Could not share exported file."
+    }
+
+    fun exportProcessedCurrentTrack() = viewModelScope.launch {
+        val track = playbackState.value.currentTrack
+        if (track == null) {
+            _statusMessage.value = "Play or select a track first."
+            return@launch
+        }
+        _statusMessage.value = "Rendering processed WAV…"
+        val result = dspExporter.exportProcessedWav(Uri.parse(track.contentUri), track.title, dspState.value)
+        result.onSuccess { exported ->
+            _lastExportedPath.value = exported.outputPath
+            mediaDao.upsertExportedMedia(
+                ExportedMediaEntity(
+                    outputPath = exported.outputPath,
+                    originalTrackId = track.id,
+                    fileName = exported.fileName,
+                    format = "WAV",
+                    appliedEffectsSummary = exported.appliedSummary,
+                    sizeBytes = exported.sizeBytes,
+                    durationMs = exported.durationMs
+                )
+            )
+            studioDao.upsertManagedFile(
+                ManagedFileEntity(
+                    path = exported.outputPath,
+                    displayName = exported.fileName,
+                    category = "PROCESSED",
+                    format = "WAV",
+                    sizeBytes = exported.sizeBytes,
+                    durationMs = exported.durationMs
+                )
+            )
+            _statusMessage.value = "Exported: ${exported.fileName}"
+        }.onFailure { err ->
+            _statusMessage.value = "Export failed: ${err.localizedMessage}"
+        }
+    }
+
+    fun removeRelationship(id: Long) = viewModelScope.launch {
+        mediaDao.deleteRelationship(id)
+        _statusMessage.value = "Link removed (files preserved)."
     }
 
     // Library
@@ -261,6 +459,28 @@ class VybeViewModel @Inject constructor(
                 _extractionJobs.value = _extractionJobs.value.map { if (it.id == updated.id) updated else it }
                 if (updated.status == ExtractionStatus.COMPLETED && updated.outputPath != null) {
                     val file = File(updated.outputPath)
+                    val trackId = -kotlin.math.abs(file.absolutePath.hashCode().toLong())
+                    val durMs = if (updated.trimEndMs > updated.trimStartMs) updated.trimEndMs - updated.trimStartMs else updated.durationMs
+                    trackDao.upsert(
+                        TrackEntity(
+                            id = trackId,
+                            contentUri = Uri.fromFile(file).toString(),
+                            filePath = file.absolutePath,
+                            title = file.nameWithoutExtension,
+                            artist = "Extracted Audio",
+                            album = "Vybe Extracted",
+                            albumId = -9001L,
+                            durationMs = durMs,
+                            sizeBytes = file.length(),
+                            bitrateKbps = updated.outputBitrateKbps,
+                            sampleRateHz = updated.outputSampleRateHz,
+                            formatName = updated.outputFormat.name,
+                            artworkUri = null,
+                            folderPath = file.parent.orEmpty(),
+                            dateAddedSec = System.currentTimeMillis() / 1000L,
+                            sourceType = "EXTRACTED"
+                        )
+                    )
                     studioDao.upsertManagedFile(
                         ManagedFileEntity(
                             path = file.absolutePath,
@@ -319,6 +539,58 @@ class VybeViewModel @Inject constructor(
     }
 
     // File Management
+
+    fun playManagedFile(managed: ManagedFileEntity) = viewModelScope.launch {
+        val file = File(managed.path)
+        if (!file.exists()) {
+            _statusMessage.value = "File not found on device."
+            return@launch
+        }
+        val track = tracks.value.firstOrNull { it.filePath == managed.path } ?: Track(
+            id = -kotlin.math.abs(managed.path.hashCode().toLong()),
+            contentUri = Uri.fromFile(file).toString(),
+            filePath = managed.path,
+            title = file.nameWithoutExtension,
+            artist = when (managed.category) {
+                "EXTRACTED" -> "Extracted Audio"
+                "PROCESSED" -> "Sound Lab Render"
+                else -> "Edited Audio"
+            },
+            album = "Vybe Studio",
+            albumId = -9002L,
+            durationMs = managed.durationMs,
+            sizeBytes = managed.sizeBytes,
+            bitrateKbps = 256,
+            sampleRateHz = 48000,
+            format = runCatching { AudioFormat.valueOf(managed.format) }.getOrDefault(AudioFormat.M4A),
+            artworkUri = null,
+            folderPath = file.parent.orEmpty(),
+            dateAddedSec = managed.createdAtMs / 1000L,
+            sourceType = managed.category
+        )
+        playTrack(track, listOf(track))
+    }
+
+    fun clearCompletedExtractions() {
+        _extractionJobs.value = _extractionJobs.value.filter { it.status == ExtractionStatus.RUNNING || it.status == ExtractionStatus.PENDING }
+    }
+
+    fun renameManagedFile(managed: ManagedFileEntity, newBaseName: String) = viewModelScope.launch {
+        val result = withContext(Dispatchers.IO) {
+            MediaFileOperations.renamePhysicalFile(managed.path, newBaseName)
+        }
+        result.onSuccess { newFile ->
+            studioDao.deleteManagedFile(managed.path)
+            studioDao.upsertManagedFile(managed.copy(path = newFile.absolutePath, displayName = newFile.name))
+            tracks.value.firstOrNull { it.filePath == managed.path }?.let { t ->
+                trackDao.updateFilePath(t.id, newFile.absolutePath, Uri.fromFile(newFile).toString())
+            }
+            _statusMessage.value = "Renamed to ${newFile.name}"
+        }.onFailure { err ->
+            _statusMessage.value = err.localizedMessage ?: "Rename failed."
+        }
+    }
+
     fun deleteManagedFile(path: String) = viewModelScope.launch {
         runCatching { File(path).delete() }
         studioDao.deleteManagedFile(path)

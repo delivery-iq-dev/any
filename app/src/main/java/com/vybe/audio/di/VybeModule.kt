@@ -3,6 +3,7 @@ package com.vybe.audio.di
 import android.content.Context
 import androidx.room.Room
 import com.vybe.audio.data.local.VybeDatabase
+import com.vybe.audio.data.local.dao.MediaManagementDao
 import com.vybe.audio.data.local.dao.PlaylistDao
 import com.vybe.audio.data.local.dao.StudioDao
 import com.vybe.audio.data.local.dao.TrackDao
@@ -26,6 +27,9 @@ object VybeModule {
 
     @Provides
     fun provideTrackDao(db: VybeDatabase): TrackDao = db.trackDao()
+
+    @Provides
+    fun provideMediaManagementDao(db: VybeDatabase): MediaManagementDao = db.mediaManagementDao()
 
     @Provides
     fun providePlaylistDao(db: VybeDatabase): PlaylistDao = db.playlistDao()

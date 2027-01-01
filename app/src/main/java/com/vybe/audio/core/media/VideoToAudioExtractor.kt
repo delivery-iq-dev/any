@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Environment
+import android.provider.OpenableColumns
 import com.vybe.audio.core.model.AudioFormat
 import com.vybe.audio.core.model.ExtractionJob
 import com.vybe.audio.core.model.ExtractionStatus
@@ -44,7 +45,15 @@ class VideoToAudioExtractor @Inject constructor(
         val retriever = MediaMetadataRetriever()
         var durationMs = 0L
         var codecInfo = "Audio track detected"
-        val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "video_${System.currentTimeMillis()}"
+        var fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "video_${System.currentTimeMillis()}"
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) fileName = c.getString(idx)?.takeIf { it.isNotBlank() } ?: fileName
+                }
+            }
+        }
         var sizeBytes = 0L
 
         runCatching {

@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.vybe.audio.core.designsystem.*
 import com.vybe.audio.core.model.*
@@ -19,7 +20,9 @@ import com.vybe.audio.ui.VybeViewModel
 @Composable
 fun SoundLabScreen(viewModel: VybeViewModel) {
     val colors = VybeThemeAccess.colors
+    val context = LocalContext.current
     val dsp by viewModel.dspState.collectAsState()
+    val lastExported by viewModel.lastExportedPath.collectAsState()
     val customPresets by viewModel.customEqPresets.collectAsState()
     var activeModule by remember { mutableStateOf<DspModuleType?>(null) }
     var presetNameInput by remember { mutableStateOf("") }
@@ -60,7 +63,7 @@ fun SoundLabScreen(viewModel: VybeViewModel) {
             VybeSurfaceCard(elevated = true) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     VybePillButton(
-                        label = if (dsp.globalBypass) "Bypassed" else "Engine On",
+                        label = if (dsp.globalBypass) "Bypassed" else "Active",
                         active = !dsp.globalBypass,
                         onClick = { viewModel.updateDsp { it.copy(globalBypass = !it.globalBypass) } },
                         modifier = Modifier.weight(1f)
@@ -77,6 +80,24 @@ fun SoundLabScreen(viewModel: VybeViewModel) {
                     VybePeakMeter("INPUT", dsp.inputPeakDb, Modifier.weight(1f))
                     VybePeakMeter("OUTPUT", dsp.outputPeakDb, Modifier.weight(1f))
                 }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    VybePillButton(
+                        label = "Export Processed",
+                        active = true,
+                        onClick = { viewModel.exportProcessedCurrentTrack() },
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (lastExported != null) {
+                        VybePillButton(
+                            label = "Share WAV",
+                            active = false,
+                            onClick = { viewModel.shareFileByPath(context, lastExported!!, "audio/wav") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
             }
         }
 

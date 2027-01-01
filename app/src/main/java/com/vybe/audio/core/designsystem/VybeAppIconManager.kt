@@ -8,7 +8,11 @@ enum class VybeAppIcon(val displayName: String, val aliasClass: String) {
     CLASSIC("Obsidian V", "com.vybe.audio.VybeIconClassic"),
     MINIMAL("Minimal Ring", "com.vybe.audio.VybeIconMinimal"),
     WAVEFORM("Black Waveform", "com.vybe.audio.VybeIconWaveform"),
-    TITANIUM("Titanium Hex", "com.vybe.audio.VybeIconTitanium")
+    TITANIUM("Titanium Hex", "com.vybe.audio.VybeIconTitanium"),
+    PULSE("Echo Pulse", "com.vybe.audio.VybeIconPulse"),
+    MONOLITH("Monolith Bars", "com.vybe.audio.VybeIconMonolith"),
+    VINYL("Studio Vinyl", "com.vybe.audio.VybeIconVinyl"),
+    PRISM("Split Prism", "com.vybe.audio.VybeIconPrism")
 }
 
 object VybeAppIconManager {

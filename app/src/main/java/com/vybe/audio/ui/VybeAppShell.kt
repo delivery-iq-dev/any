@@ -124,7 +124,7 @@ fun VybeAppShell(
 
                     Spacer(Modifier.weight(1f))
                     Text(
-                        text = "MONOCHROME ENGINE v1.0",
+                        text = "VYBE STUDIO",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textTertiary,
                         modifier = Modifier.padding(horizontal = 12.dp)

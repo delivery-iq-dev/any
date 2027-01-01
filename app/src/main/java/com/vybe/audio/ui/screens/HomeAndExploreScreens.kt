@@ -223,7 +223,7 @@ private fun EditorialTrackTile(track: Track, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .width(152.dp)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .clickable(onClick = onClick)
     ) {
         AsyncImage(
             model = track.artworkUri,
@@ -247,7 +247,7 @@ private fun AlbumShelfCard(album: Album, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .width(168.dp)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .clickable(onClick = onClick)
     ) {
         AsyncImage(
             model = album.artworkUri,

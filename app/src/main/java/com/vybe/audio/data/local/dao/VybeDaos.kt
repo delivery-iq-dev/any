@@ -63,8 +63,7 @@ interface PlaylistDao {
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: Long)
 
-    @Query("
-        SELECT t.* FROM tracks t INNER JOIN playlist_tracks pt ON pt.trackId = t.id WHERE pt.playlistId = :playlistId AND t.isHidden = 0 ORDER BY pt.position ASC")
+    @Query("SELECT t.* FROM tracks t INNER JOIN playlist_tracks pt ON pt.trackId = t.id WHERE pt.playlistId = :playlistId AND t.isHidden = 0 ORDER BY pt.position ASC")
     fun observeTracksForPlaylist(playlistId: Long): Flow<List<TrackEntity>>
 }
 

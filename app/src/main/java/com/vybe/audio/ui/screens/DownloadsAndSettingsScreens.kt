@@ -333,6 +333,40 @@ fun SettingsScreen(viewModel: VybeViewModel) {
             }
         }
 
+
+        item {
+            val hp by viewModel.headphoneSettings.collectAsState()
+            var editBluetooth by remember { mutableStateOf(true) }
+            val profile = if (editBluetooth) hp.bluetooth else hp.wired
+            VybeSurfaceCard {
+                Text("HEADPHONE CONTROLS", style = MaterialTheme.typography.labelLarge, color = colors.textTertiary)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VybePillButton("Bluetooth", editBluetooth, { editBluetooth = true })
+                    VybePillButton("Wired", !editBluetooth, { editBluetooth = false })
+                }
+                Spacer(Modifier.height(10.dp))
+                Text("Single Press: ${profile.singlePress.displayName}", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                Text("Double Press: ${profile.doublePress.displayName}", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                Text("Triple Press: ${profile.triplePress.displayName}", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto-Pause on Disconnect", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    Switch(checked = profile.autoPauseOnDisconnect, onCheckedChange = { checked ->
+                        val updated = profile.copy(autoPauseOnDisconnect = checked)
+                        viewModel.updateHeadphoneSettings(if (editBluetooth) hp.copy(bluetooth = updated) else hp.copy(wired = updated))
+                    })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Auto-Resume on Reconnect", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                    Switch(checked = profile.autoResumeOnReconnect, onCheckedChange = { checked ->
+                        val updated = profile.copy(autoResumeOnReconnect = checked)
+                        viewModel.updateHeadphoneSettings(if (editBluetooth) hp.copy(bluetooth = updated) else hp.copy(wired = updated))
+                    })
+                }
+            }
+        }
+
         item {
             VybeSurfaceCard {
                 Text("PLAYBACK & LIBRARY", style = MaterialTheme.typography.labelLarge, color = colors.textTertiary)

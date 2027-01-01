@@ -195,7 +195,7 @@ fun VybeAppShell(
                             onOpenPlayer = { showFullPlayer = true }
                         )
                         VybeDestination.EXPLORE -> ExploreScreen(viewModel = viewModel)
-                        VybeDestination.LIBRARY -> LibraryScreen(viewModel = viewModel)
+                        VybeDestination.LIBRARY -> LibraryScreen(viewModel = viewModel, onOpenSoundLab = { currentDest = VybeDestination.SOUND_LAB })
                         VybeDestination.SOUND_LAB -> SoundLabScreen(viewModel = viewModel)
                         VybeDestination.DOWNLOADS -> DownloadsScreen(viewModel = viewModel)
                         VybeDestination.SETTINGS -> SettingsScreen(viewModel = viewModel)

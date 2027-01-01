@@ -35,6 +35,11 @@ fun FullPlayerOverlay(
     val waveform by viewModel.activeWaveform.collectAsState()
     val lyrics by viewModel.lyrics.collectAsState()
     val dsp by viewModel.dspState.collectAsState()
+    val spectrum by viewModel.spectrumLevels.collectAsState()
+    val liveWave by viewModel.waveformSamples.collectAsState()
+    val vizConfig by viewModel.visualizerConfig.collectAsState()
+    var showVisualizer by remember { mutableStateOf(false) }
+    var showVizStudio by remember { mutableStateOf(false) }
 
     val track = playback.currentTrack ?: return
     var showLyrics by remember { mutableStateOf(false) }
@@ -81,7 +86,21 @@ fun FullPlayerOverlay(
             Spacer(Modifier.height(18.dp))
 
             // Artwork or Lyrics View
-            if (!showLyrics) {
+            if (showVisualizer) {
+                VybeSurfaceCard(
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                    onClick = { showVizStudio = true }
+                ) {
+                    VybeVisualizerCanvas(
+                        spectrum = spectrum,
+                        waveform = liveWave,
+                        config = vizConfig,
+                        isPlaying = playback.isPlaying,
+                        modifier = Modifier.fillMaxSize().weight(1f)
+                    )
+                    Text("TAP TO CUSTOMIZE · ${vizConfig.style.displayName.uppercase()}", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
+                }
+            } else if (!showLyrics) {
                 AsyncImage(
                     model = track.artworkUri,
                     contentDescription = track.title,
@@ -209,7 +228,8 @@ fun FullPlayerOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                VybePillButton(label = if (showLyrics) "Artwork" else "Lyrics", active = showLyrics, onClick = { showLyrics = !showLyrics })
+                VybePillButton(label = if (showVisualizer) "Artwork" else "Visualizer", active = showVisualizer, onClick = { showVisualizer = !showVisualizer; if (showVisualizer) showLyrics = false })
+                VybePillButton(label = if (showLyrics) "Artwork" else "Lyrics", active = showLyrics, onClick = { showLyrics = !showLyrics; if (showLyrics) showVisualizer = false })
                 VybePillButton(label = "${"%.1f".format(playback.playbackSpeed)}x", active = playback.playbackSpeed != 1f, onClick = {
                     val next = when {
                         playback.playbackSpeed < 1.0f -> 1.0f
@@ -229,9 +249,17 @@ fun FullPlayerOverlay(
             }
         }
     }
+
+    if (showVizStudio) {
+        VisualizerStudioSheet(
+            config = vizConfig,
+            spectrum = spectrum,
+            waveform = liveWave,
+            isPlaying = playback.isPlaying,
+            onUpdate = { viewModel.updateVisualizerConfig(it) },
+            onDismiss = { showVizStudio = false }
+        )
+    }
+
 }
 
-private fun formatMs(ms: Long): String {
-    val totalSec = (ms / 1000L).coerceAtLeast(0L)
-    return "%d:%02d".format(totalSec / 60, totalSec % 60)
-}

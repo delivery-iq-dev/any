@@ -25,6 +25,10 @@ import kotlin.math.*
 class VybeDspAudioProcessor @Inject constructor() : BaseAudioProcessor() {
 
     private val _state = MutableStateFlow(DspChainState())
+    private val _spectrumLevels = MutableStateFlow(FloatArray(32))
+    val spectrumLevels: StateFlow<FloatArray> = _spectrumLevels.asStateFlow()
+    private val _waveformSamples = MutableStateFlow(FloatArray(64))
+    val waveformSamples: StateFlow<FloatArray> = _waveformSamples.asStateFlow()
     val state: StateFlow<DspChainState> = _state.asStateFlow()
 
     @Volatile
@@ -66,6 +70,9 @@ class VybeDspAudioProcessor @Inject constructor() : BaseAudioProcessor() {
     private var maxInPeak = 0f
     private var maxOutPeak = 0f
     private val stereoScratch = FloatArray(2)
+    private val bandAccum = FloatArray(32)
+    private val waveScratch = FloatArray(64)
+    private var waveIdx = 0
 
     fun updateState(transform: (DspChainState) -> DspChainState) {
         val updated = transform(_state.value)
@@ -347,6 +354,11 @@ class VybeDspAudioProcessor @Inject constructor() : BaseAudioProcessor() {
 
             val outPeak = max(abs(left), abs(right))
             if (outPeak > maxOutPeak) maxOutPeak = outPeak
+            val bandIdx = (i * 32 / frameCount.coerceAtLeast(1)).coerceIn(0, 31)
+            bandAccum[bandIdx] = max(bandAccum[bandIdx], outPeak)
+            if (i % 4 == 0 && waveIdx < 64) {
+                waveScratch[waveIdx++] = (left + right) * 0.5f
+            }
 
             outBuffer.putShort((left * 32767f).toInt().coerceIn(-32768, 32767).toShort())
             if (channelCount >= 2) {
@@ -362,6 +374,12 @@ class VybeDspAudioProcessor @Inject constructor() : BaseAudioProcessor() {
             val inDb = linearToDb(maxInPeak).coerceIn(-60f, 6f)
             val outDb = linearToDb(maxOutPeak).coerceIn(-60f, 6f)
             _state.value = _state.value.copy(inputPeakDb = inDb, outputPeakDb = outDb)
+            val prev = _spectrumLevels.value
+            val next = FloatArray(32) { idx -> (prev[idx] * 0.55f + bandAccum[idx] * 0.45f).coerceIn(0f, 1f) }
+            _spectrumLevels.value = next
+            _waveformSamples.value = waveScratch.copyOf()
+            bandAccum.fill(0f)
+            waveIdx = 0
             maxInPeak = 0f
             maxOutPeak = 0f
             peakCounter = 0

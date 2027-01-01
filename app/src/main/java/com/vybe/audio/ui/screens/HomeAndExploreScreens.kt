@@ -2,7 +2,9 @@ package com.vybe.audio.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -221,7 +223,7 @@ private fun EditorialTrackTile(track: Track, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .width(152.dp)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         AsyncImage(
             model = track.artworkUri,
@@ -245,7 +247,7 @@ private fun AlbumShelfCard(album: Album, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .width(168.dp)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         AsyncImage(
             model = album.artworkUri,
@@ -263,21 +265,25 @@ private fun AlbumShelfCard(album: Album, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CompactTrackRow(
     track: Track,
     isCurrent: Boolean,
     onClick: () -> Unit,
-    onFavorite: () -> Unit
+    onFavorite: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    onMoreClick: (() -> Unit)? = null,
+    isSelected: Boolean = false
 ) {
     val colors = VybeThemeAccess.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(if (isCurrent) colors.elevatedSurface else colors.surface.copy(alpha = 0.6f))
+            .background(if (isSelected) colors.accent.copy(alpha = 0.14f) else if (isCurrent) colors.elevatedSurface else colors.surface.copy(alpha = 0.6f))
             .border(0.5.dp, if (isCurrent) colors.accent.copy(alpha = 0.4f) else colors.border, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -315,6 +321,11 @@ fun CompactTrackRow(
                 tint = if (track.isFavorite) colors.accent else colors.textTertiary,
                 modifier = Modifier.size(20.dp)
             )
+        }
+        if (onMoreClick != null) {
+            IconButton(onClick = onMoreClick) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "More actions", tint = colors.textTertiary, modifier = Modifier.size(20.dp))
+            }
         }
     }
 }

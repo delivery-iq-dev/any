@@ -101,6 +101,19 @@ fun SoundLabScreen(viewModel: VybeViewModel) {
             }
         }
 
+
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(SoundLabPreset.BUILT_IN, key = { it.id }) { preset ->
+                    VybePillButton(
+                        label = preset.name,
+                        active = dsp.eqPresetName == preset.name,
+                        onClick = { viewModel.applySoundLabPreset(preset) }
+                    )
+                }
+            }
+        }
+
         if (activeModule == null) {
             // Studio Overview: Module cards with progressive disclosure
             items(dsp.moduleOrder.indices.toList()) { idx ->

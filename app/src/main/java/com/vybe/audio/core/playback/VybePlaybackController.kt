@@ -103,6 +103,49 @@ class VybePlaybackController @Inject constructor(
         }
     }
 
+
+    fun playNext(track: Track) {
+        val c = controller
+        val q = _state.value.queue.toMutableList()
+        if (c == null || q.isEmpty()) {
+            playQueue(listOf(track), 0)
+            return
+        }
+        val insertIdx = (c.currentMediaItemIndex + 1).coerceIn(0, q.size)
+        q.add(insertIdx, track)
+        _state.value = _state.value.copy(queue = q)
+        c.addMediaItem(insertIdx, track.toMediaItem())
+    }
+
+    fun addToQueue(track: Track) {
+        val c = controller
+        val q = _state.value.queue.toMutableList()
+        if (c == null || q.isEmpty()) {
+            playQueue(listOf(track), 0)
+            return
+        }
+        q.add(track)
+        _state.value = _state.value.copy(queue = q)
+        c.addMediaItem(track.toMediaItem())
+    }
+
+    fun updateTrackInQueue(track: Track) {
+        val updated = _state.value.queue.map { if (it.id == track.id) track else it }
+        val current = if (_state.value.currentTrack?.id == track.id) track else _state.value.currentTrack
+        _state.value = _state.value.copy(queue = updated, currentTrack = current)
+    }
+
+    fun removeTrackFromQueue(trackId: Long) {
+        val q = _state.value.queue
+        val idx = q.indexOfFirst { it.id == trackId }
+        if (idx >= 0) {
+            val nextQ = q.toMutableList().apply { removeAt(idx) }
+            controller?.removeMediaItem(idx)
+            val nextCurrent = if (_state.value.currentTrack?.id == trackId) nextQ.getOrNull(idx.coerceAtMost(nextQ.lastIndex)) else _state.value.currentTrack
+            _state.value = _state.value.copy(queue = nextQ, currentTrack = nextCurrent)
+        }
+    }
+
     fun togglePlayPause() {
         val c = controller ?: return
         if (c.isPlaying) c.pause() else c.play()

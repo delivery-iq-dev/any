@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.vybe.audio.core.media.DspOfflineExporter
 import com.vybe.audio.core.media.DuplicateDetector
+import com.vybe.audio.core.media.M3uExporter
 import com.vybe.audio.core.media.MediaFileOperations
 import com.vybe.audio.data.local.dao.MediaManagementDao
 import com.vybe.audio.data.media.VideoMediaScanner
@@ -331,6 +332,172 @@ class VybeViewModel @Inject constructor(
         }.onFailure { err ->
             _statusMessage.value = "Export failed: ${err.localizedMessage}"
         }
+    }
+
+
+    fun playNext(track: Track) {
+        playbackController.playNext(track)
+        _statusMessage.value = "Queued next: ${track.title}"
+    }
+
+    fun addToQueue(track: Track) {
+        playbackController.addToQueue(track)
+        _statusMessage.value = "Added to queue: ${track.title}"
+    }
+
+    fun setCustomTrackArtwork(trackId: Long, artworkUri: String?) = viewModelScope.launch {
+        val current = trackDao.getById(trackId) ?: return@launch
+        trackDao.upsert(current.copy(customArtworkUri = artworkUri))
+        playbackController.updateTrackInQueue(current.copy(customArtworkUri = artworkUri).toDomain())
+        mediaDao.addEditHistory(EditHistoryEntity(trackId = trackId, action = "ARTWORK_CHANGE", details = if (artworkUri != null) "Custom artwork set" else "Restored original"))
+        _statusMessage.value = if (artworkUri != null) "Artwork updated." else "Original artwork restored."
+    }
+
+    fun setCustomAlbumArtwork(albumId: Long, artworkUri: String?) = viewModelScope.launch {
+        val list = tracks.value.filter { it.albumId == albumId }.map { it.id }
+        if (list.isNotEmpty()) trackDao.batchUpdateArtwork(list, artworkUri)
+        _statusMessage.value = "Album artwork updated."
+    }
+
+    fun renameAlbum(albumId: Long, newTitle: String, newArtist: String) = viewModelScope.launch {
+        val ids = tracks.value.filter { it.albumId == albumId }.map { it.id }
+        if (ids.isNotEmpty()) {
+            trackDao.moveTracksToAlbum(ids, albumId, newTitle)
+            trackDao.batchUpdateArtist(ids, newArtist)
+        }
+        mediaDao.upsertAlbum(AlbumEntity(id = albumId, title = newTitle, albumArtist = newArtist, isCustom = true))
+        _statusMessage.value = "Album updated."
+    }
+
+    fun createCustomAlbum(title: String, artist: String, year: Int, genre: String) = viewModelScope.launch {
+        val newId = -System.currentTimeMillis()
+        mediaDao.upsertAlbum(AlbumEntity(id = newId, title = title.trim(), albumArtist = artist.trim(), genre = genre.trim(), year = year, isCustom = true))
+        _statusMessage.value = "Created album: $title"
+    }
+
+    fun swapAlbumTrackOrder(first: Track, second: Track) = viewModelScope.launch {
+        val e1 = trackDao.getById(first.id) ?: return@launch
+        val e2 = trackDao.getById(second.id) ?: return@launch
+        val n1 = if (e1.trackNumber == e2.trackNumber) 1 else e1.trackNumber
+        val n2 = if (e1.trackNumber == e2.trackNumber) 2 else e2.trackNumber
+        trackDao.upsert(e1.copy(trackNumber = n2))
+        trackDao.upsert(e2.copy(trackNumber = n1))
+    }
+
+    fun createPlaylistAndAddTrack(name: String, trackId: Long) = viewModelScope.launch {
+        val id = playlistDao.insertPlaylist(PlaylistEntity(name = name.trim()))
+        playlistDao.addTrackToPlaylist(PlaylistTrackCrossRef(playlistId = id, trackId = trackId, position = 0))
+        _statusMessage.value = "Added to '$name'"
+    }
+
+    fun associateVideoWithTrack(video: VideoItem, track: Track) = viewModelScope.launch {
+        mediaDao.insertRelationship(
+            MediaRelationshipEntity(
+                videoId = video.id,
+                trackId = track.id,
+                sourceFileName = video.fileName,
+                outputFileName = File(track.filePath).name,
+                sourceLocation = video.filePath,
+                outputLocation = track.filePath,
+                extractionSettings = "Manual Association",
+                videoDurationMs = video.durationMs,
+                audioDurationMs = track.durationMs
+            )
+        )
+        _statusMessage.value = "Linked '${video.title}' ↔ '${track.title}'"
+    }
+
+    fun batchDeleteTracks(context: Context, targets: List<Track>, deleteFromDevice: Boolean) = viewModelScope.launch {
+        targets.forEach { t ->
+            if (deleteFromDevice) {
+                withContext(Dispatchers.IO) { MediaFileOperations.deletePhysicalFile(context, t.contentUri, t.filePath) }
+            }
+            playbackController.removeTrackFromQueue(t.id)
+        }
+        trackDao.deleteByIds(targets.map { it.id })
+        _statusMessage.value = if (deleteFromDevice) "Deleted ${targets.size} file(s)." else "Removed ${targets.size} from Vybe."
+    }
+
+    fun batchUpdateArtist(trackIds: List<Long>, artist: String) = viewModelScope.launch {
+        trackDao.batchUpdateArtist(trackIds, artist.trim())
+        _statusMessage.value = "Updated artist for ${trackIds.size} track(s)."
+    }
+
+
+    val spectrumLevels: StateFlow<FloatArray> = dspProcessor.spectrumLevels
+    val waveformSamples: StateFlow<FloatArray> = dspProcessor.waveformSamples
+
+    val playlists: StateFlow<List<PlaylistEntity>> = playlistDao.observePlaylists()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val visualizerConfig: StateFlow<VisualizerConfig> = preferencesRepo.visualizerConfig
+        .stateIn(viewModelScope, SharingStarted.Eagerly, VisualizerConfig())
+
+    val headphoneSettings: StateFlow<HeadphoneSettings> = preferencesRepo.headphoneSettings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, HeadphoneSettings())
+
+    private val _automationCurves = MutableStateFlow<List<AutomationCurve>>(emptyList())
+    val automationCurves: StateFlow<List<AutomationCurve>> = _automationCurves.asStateFlow()
+
+    fun updateVisualizerConfig(config: VisualizerConfig) = viewModelScope.launch {
+        preferencesRepo.saveVisualizerConfig(config)
+    }
+
+    fun updateHeadphoneSettings(settings: HeadphoneSettings) = viewModelScope.launch {
+        preferencesRepo.saveHeadphoneSettings(settings)
+        _statusMessage.value = "Headphone controls saved."
+    }
+
+    fun applySoundLabPreset(preset: SoundLabPreset) {
+        dspProcessor.updateState { s ->
+            s.copy(
+                eqEnabled = true,
+                eqPresetName = preset.name,
+                eqBandGainsDb = preset.eqBandGainsDb,
+                bass = s.bass.copy(enabled = preset.bassBoostDb > 0f, boostDb = preset.bassBoostDb),
+                spatial = s.spatial.copy(enabled = preset.spatialEnabled),
+                reverb = s.reverb.copy(enabled = preset.reverbWet > 0f, wetMix = preset.reverbWet)
+            )
+        }
+        _statusMessage.value = "Applied preset: ${preset.name}"
+    }
+
+    fun addAutomationCurve(curve: AutomationCurve) {
+        _automationCurves.value = _automationCurves.value + curve
+        _statusMessage.value = "Added automation: ${curve.name}"
+    }
+
+    fun removeAutomationCurve(id: String) {
+        _automationCurves.value = _automationCurves.value.filterNot { it.id == id }
+    }
+
+    fun observeTracksForPlaylist(playlistId: Long): Flow<List<Track>> =
+        playlistDao.observeTracksForPlaylist(playlistId).map { list -> list.map { it.toDomain() } }
+
+    fun createPlaylist(name: String, description: String = "") = viewModelScope.launch {
+        playlistDao.insertPlaylist(PlaylistEntity(name = name.trim(), description = description.trim()))
+        _statusMessage.value = "Created playlist: $name"
+    }
+
+    fun renamePlaylist(playlist: PlaylistEntity, newName: String) = viewModelScope.launch {
+        playlistDao.insertPlaylist(playlist.copy(name = newName.trim().ifEmpty { playlist.name }))
+        _statusMessage.value = "Playlist updated."
+    }
+
+    fun deletePlaylist(playlist: PlaylistEntity) = viewModelScope.launch {
+        playlistDao.deletePlaylist(playlist)
+        _statusMessage.value = "Playlist removed (audio files preserved)."
+    }
+
+    fun exportPlaylistM3u8(context: Context, playlist: PlaylistEntity, tracks: List<Track>) {
+        M3uExporter.exportToFile(context, playlist.name, tracks)
+            .onSuccess { file ->
+                MediaFileOperations.shareFileViaSharesheet(context, file.absolutePath, "audio/x-mpegurl")
+                _statusMessage.value = "Exported ${file.name}"
+            }
+            .onFailure { err ->
+                _statusMessage.value = "Export failed: ${err.localizedMessage}"
+            }
     }
 
     fun removeRelationship(id: Long) = viewModelScope.launch {

@@ -37,6 +37,18 @@ class VybePreferencesRepository @Inject constructor(
         val AUTO_SCAN = booleanPreferencesKey("auto_scan")
         val LAST_TRACK_ID = longPreferencesKey("last_track_id")
         val LAST_POS_MS = longPreferencesKey("last_pos_ms")
+        val VIZ_STYLE = stringPreferencesKey("viz_style")
+        val VIZ_SENS = floatPreferencesKey("viz_sens")
+        val VIZ_BARS = intPreferencesKey("viz_bars")
+        val VIZ_HEIGHT = floatPreferencesKey("viz_height")
+        val VIZ_ROT = floatPreferencesKey("viz_rot")
+        val VIZ_OPACITY = floatPreferencesKey("viz_opacity")
+        val VIZ_GLOW = booleanPreferencesKey("viz_glow")
+        val VIZ_REFLECT = booleanPreferencesKey("viz_reflect")
+        val HP_BT_PAUSE = booleanPreferencesKey("hp_bt_pause")
+        val HP_BT_RESUME = booleanPreferencesKey("hp_bt_resume")
+        val HP_WIRED_PAUSE = booleanPreferencesKey("hp_wired_pause")
+        val HP_WIRED_RESUME = booleanPreferencesKey("hp_wired_resume")
     }
 
     val preferences: Flow<UserPreferences> = context.vybeDataStore.data
@@ -69,6 +81,60 @@ class VybePreferencesRepository @Inject constructor(
                 lastPositionMs = p[Keys.LAST_POS_MS] ?: 0L
             )
         }
+
+
+    val visualizerConfig: Flow<VisualizerConfig> = context.vybeDataStore.data
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { p ->
+            VisualizerConfig(
+                style = p[Keys.VIZ_STYLE]?.let { runCatching { VisualizerStyle.valueOf(it) }.getOrNull() }
+                    ?: VisualizerStyle.SPECTRUM_BARS,
+                sensitivity = p[Keys.VIZ_SENS] ?: 1.2f,
+                barCount = p[Keys.VIZ_BARS] ?: 32,
+                heightScale = p[Keys.VIZ_HEIGHT] ?: 0.85f,
+                rotationSpeed = p[Keys.VIZ_ROT] ?: 0.25f,
+                opacity = p[Keys.VIZ_OPACITY] ?: 0.92f,
+                glowEnabled = p[Keys.VIZ_GLOW] ?: true,
+                reflectionEnabled = p[Keys.VIZ_REFLECT] ?: false
+            )
+        }
+
+    val headphoneSettings: Flow<HeadphoneSettings> = context.vybeDataStore.data
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { p ->
+            HeadphoneSettings(
+                wired = HeadphoneDeviceProfile(
+                    autoPauseOnDisconnect = p[Keys.HP_WIRED_PAUSE] ?: true,
+                    autoResumeOnReconnect = p[Keys.HP_WIRED_RESUME] ?: false
+                ),
+                bluetooth = HeadphoneDeviceProfile(
+                    autoPauseOnDisconnect = p[Keys.HP_BT_PAUSE] ?: true,
+                    autoResumeOnReconnect = p[Keys.HP_BT_RESUME] ?: true
+                )
+            )
+        }
+
+    suspend fun saveVisualizerConfig(cfg: VisualizerConfig) {
+        context.vybeDataStore.edit {
+            it[Keys.VIZ_STYLE] = cfg.style.name
+            it[Keys.VIZ_SENS] = cfg.sensitivity
+            it[Keys.VIZ_BARS] = cfg.barCount
+            it[Keys.VIZ_HEIGHT] = cfg.heightScale
+            it[Keys.VIZ_ROT] = cfg.rotationSpeed
+            it[Keys.VIZ_OPACITY] = cfg.opacity
+            it[Keys.VIZ_GLOW] = cfg.glowEnabled
+            it[Keys.VIZ_REFLECT] = cfg.reflectionEnabled
+        }
+    }
+
+    suspend fun saveHeadphoneSettings(hp: HeadphoneSettings) {
+        context.vybeDataStore.edit {
+            it[Keys.HP_BT_PAUSE] = hp.bluetooth.autoPauseOnDisconnect
+            it[Keys.HP_BT_RESUME] = hp.bluetooth.autoResumeOnReconnect
+            it[Keys.HP_WIRED_PAUSE] = hp.wired.autoPauseOnDisconnect
+            it[Keys.HP_WIRED_RESUME] = hp.wired.autoResumeOnReconnect
+        }
+    }
 
     suspend fun setThemeMode(mode: VybeThemeMode) {
         context.vybeDataStore.edit { it[Keys.THEME_MODE] = mode.name }

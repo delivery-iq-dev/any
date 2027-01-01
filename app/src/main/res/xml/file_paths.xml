@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path name="vybe_exports" path="Exports/" />
+    <cache-path name="vybe_cache" path="." />
+    <external-path name="music" path="Music/" />
+</paths>

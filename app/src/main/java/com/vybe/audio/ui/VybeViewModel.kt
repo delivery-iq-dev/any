@@ -1,0 +1,342 @@
+package com.vybe.audio.ui
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.vybe.audio.core.dsp.VybeDspAudioProcessor
+import com.vybe.audio.core.media.AudioEditParams
+import com.vybe.audio.core.media.AudioEditorEngine
+import com.vybe.audio.core.media.LyricsParser
+import com.vybe.audio.core.media.VideoToAudioExtractor
+import com.vybe.audio.core.model.*
+import com.vybe.audio.core.playback.PlaybackUiState
+import com.vybe.audio.core.playback.VybePlaybackController
+import com.vybe.audio.data.local.dao.PlaylistDao
+import com.vybe.audio.data.local.dao.StudioDao
+import com.vybe.audio.data.local.dao.TrackDao
+import com.vybe.audio.data.local.entity.*
+import com.vybe.audio.data.media.LocalMediaScanner
+import com.vybe.audio.data.preferences.VybePreferencesRepository
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import java.io.File
+import javax.inject.Inject
+
+@HiltViewModel
+class VybeViewModel @Inject constructor(
+    private val trackDao: TrackDao,
+    private val playlistDao: PlaylistDao,
+    private val studioDao: StudioDao,
+    private val scanner: LocalMediaScanner,
+    private val preferencesRepo: VybePreferencesRepository,
+    private val playbackController: VybePlaybackController,
+    private val dspProcessor: VybeDspAudioProcessor,
+    private val extractor: VideoToAudioExtractor,
+    private val editorEngine: AudioEditorEngine
+) : ViewModel() {
+
+    val preferences: StateFlow<UserPreferences> = preferencesRepo.preferences
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
+
+    val playbackState: StateFlow<PlaybackUiState> = playbackController.state
+    val dspState: StateFlow<DspChainState> = dspProcessor.state
+
+    val tracks: StateFlow<List<Track>> = trackDao.observeVisibleTracks()
+        .map { list -> list.map { it.toDomain() } }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val favorites: StateFlow<List<Track>> = trackDao.observeFavorites()
+        .map { list -> list.map { it.toDomain() } }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val recentlyPlayed: StateFlow<List<Track>> = trackDao.observeRecentlyPlayed()
+        .map { list -> list.map { it.toDomain() } }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val recentlyAdded: StateFlow<List<Track>> = trackDao.observeRecentlyAdded()
+        .map { list -> list.map { it.toDomain() } }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val mostPlayed: StateFlow<List<Track>> = trackDao.observeMostPlayed()
+        .map { list -> list.map { it.toDomain() } }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val albums: StateFlow<List<Album>> = tracks.map { list ->
+        list.groupBy { it.albumId to it.album }.map { (key, items) ->
+            Album(
+                id = key.first,
+                title = key.second,
+                artist = items.first().artist,
+                artworkUri = items.firstOrNull { it.artworkUri != null }?.artworkUri,
+                trackCount = items.size,
+                year = items.maxOfOrNull { it.year } ?: 0
+            )
+        }.sortedBy { it.title.lowercase() }
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val artists: StateFlow<List<Artist>> = tracks.map { list ->
+        list.groupBy { it.artist }.map { (name, items) ->
+            Artist(
+                name = name,
+                albumCount = items.map { it.albumId }.distinct().size,
+                trackCount = items.size,
+                sampleArtworkUri = items.firstOrNull { it.artworkUri != null }?.artworkUri
+            )
+        }.sortedByDescending { it.trackCount }
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val customEqPresets: StateFlow<List<EqPreset>> = studioDao.observeCustomEqPresets()
+        .map { list ->
+            list.map { e ->
+                EqPreset(
+                    id = e.id,
+                    name = e.name,
+                    bandGainsDb = e.gainsCsv.split(",").mapNotNull { it.toFloatOrNull() }.take(10).let {
+                        if (it.size == 10) it else List(10) { 0f }
+                    },
+                    isBuiltIn = false
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val excludedFolders: StateFlow<List<String>> = studioDao.observeExcludedFolders()
+        .map { it.map { f -> f.folderPath } }
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val managedFiles: StateFlow<List<ManagedFileEntity>> = studioDao.observeManagedFiles()
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    private val _scanProgress = MutableStateFlow(ScanProgress())
+    val scanProgress: StateFlow<ScanProgress> = _scanProgress.asStateFlow()
+
+    private val _extractionJobs = MutableStateFlow<List<ExtractionJob>>(emptyList())
+    val extractionJobs: StateFlow<List<ExtractionJob>> = _extractionJobs.asStateFlow()
+
+    private val _activeWaveform = MutableStateFlow<List<Float>>(emptyList())
+    val activeWaveform: StateFlow<List<Float>> = _activeWaveform.asStateFlow()
+
+    private val _lyrics = MutableStateFlow(LyricsPayload(LyricsStatus.UNAVAILABLE))
+    val lyrics: StateFlow<LyricsPayload> = _lyrics.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private var scanJob: Job? = null
+    private val extractionJobMap = mutableMapOf<String, Job>()
+
+    init {
+        playbackController.connect()
+        viewModelScope.launch {
+            playbackState.map { it.currentTrack }.distinctUntilChangedBy { it?.id }.collect { track ->
+                if (track != null) {
+                    _activeWaveform.value = editorEngine.extractWaveformPeaks(Uri.parse(track.contentUri), 56)
+                    val cached = studioDao.getLyrics(track.id)
+                    _lyrics.value = LyricsParser.parse(cached?.rawLyrics, cached?.source ?: "Local Cache")
+                }
+            }
+        }
+    }
+
+    // Library
+    fun scanLibrary(full: Boolean = false) {
+        if (scanJob?.isActive == true) return
+        scanJob = viewModelScope.launch {
+            scanner.scanLibrary(full).collect { progress ->
+                _scanProgress.value = progress
+                if (!progress.isScanning && progress.error != null) {
+                    _statusMessage.value = progress.error
+                }
+            }
+        }
+    }
+
+    fun excludeFolder(path: String) = viewModelScope.launch {
+        studioDao.excludeFolder(ExcludedFolderEntity(path))
+        scanLibrary(false)
+    }
+
+    fun includeFolder(path: String) = viewModelScope.launch {
+        studioDao.includeFolder(path)
+        scanLibrary(false)
+    }
+
+    fun hideTrack(trackId: Long) = viewModelScope.launch {
+        trackDao.setHidden(trackId, true)
+    }
+
+    // Playback
+    fun playTrack(track: Track, contextQueue: List<Track> = tracks.value) {
+        val queue = if (contextQueue.isEmpty()) listOf(track) else contextQueue
+        val idx = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        playbackController.playQueue(queue, idx)
+        viewModelScope.launch {
+            trackDao.recordPlay(track.id, System.currentTimeMillis())
+            preferencesRepo.savePlaybackAnchor(track.id, 0L)
+        }
+    }
+
+    fun togglePlayPause() = playbackController.togglePlayPause()
+    fun skipNext() = playbackController.skipNext()
+    fun skipPrevious() = playbackController.skipPrevious()
+    fun seekTo(posMs: Long) = playbackController.seekTo(posMs)
+    fun toggleShuffle() = playbackController.toggleShuffle()
+    fun cycleRepeat() = playbackController.cycleRepeatMode()
+    fun setPlaybackSpeed(speed: Float) = playbackController.setPlaybackSpeed(speed)
+    fun startSleepTimer(minutes: Int) = playbackController.startSleepTimer(minutes)
+
+    fun toggleFavorite(track: Track) = viewModelScope.launch {
+        trackDao.setFavorite(track.id, !track.isFavorite)
+    }
+
+    fun saveManualLyrics(trackId: Long, rawText: String) = viewModelScope.launch {
+        studioDao.saveLyrics(LyricsCacheEntity(trackId, rawText, "Manual"))
+        _lyrics.value = LyricsParser.parse(rawText, "Manual")
+        _statusMessage.value = "Lyrics saved offline."
+    }
+
+    // DSP Studio
+    fun updateDsp(transform: (DspChainState) -> DspChainState) = dspProcessor.updateState(transform)
+
+    fun applyEqPreset(preset: EqPreset) = dspProcessor.updateState {
+        it.copy(eqEnabled = true, eqPresetName = preset.name, eqBandGainsDb = preset.bandGainsDb)
+    }
+
+    fun saveCustomEqPreset(name: String) = viewModelScope.launch {
+        val clean = name.trim().ifEmpty { "Custom EQ" }
+        val gains = dspState.value.eqBandGainsDb
+        val entity = EqPresetEntity(
+            id = "custom_${System.currentTimeMillis()}",
+            name = clean,
+            gainsCsv = gains.joinToString(",")
+        )
+        studioDao.upsertEqPreset(entity)
+        dspProcessor.updateState { it.copy(eqPresetName = clean) }
+        _statusMessage.value = "Saved EQ preset: $clean"
+    }
+
+    fun deleteCustomEqPreset(id: String) = viewModelScope.launch {
+        studioDao.deleteEqPreset(id)
+    }
+
+    fun moveDspModule(fromIndex: Int, toIndex: Int) {
+        dspProcessor.updateState { s ->
+            val list = s.moduleOrder.toMutableList()
+            if (fromIndex in list.indices && toIndex in list.indices) {
+                val item = list.removeAt(fromIndex)
+                list.add(toIndex, item)
+            }
+            s.copy(moduleOrder = list)
+        }
+    }
+
+    // Video to Audio Extraction
+    fun queueVideoForExtraction(uri: Uri) {
+        val info = extractor.inspectVideo(uri)
+        val baseName = info.fileName.substringBeforeLast('.').ifBlank { "extracted_${System.currentTimeMillis()}" }
+        val job = ExtractionJob(
+            sourceUri = uri.toString(),
+            sourceName = info.fileName,
+            durationMs = info.durationMs,
+            sizeBytes = info.sizeBytes,
+            audioCodecInfo = info.audioCodecInfo,
+            outputFileName = baseName,
+            outputFormat = AudioFormat.M4A
+        )
+        _extractionJobs.value = listOf(job) + _extractionJobs.value
+    }
+
+    fun startExtraction(jobId: String, format: AudioFormat, outputName: String, trimStartMs: Long, trimEndMs: Long) {
+        val job = _extractionJobs.value.firstOrNull { it.id == jobId } ?: return
+        val configured = job.copy(
+            outputFormat = format,
+            outputFileName = outputName.ifBlank { job.outputFileName },
+            trimStartMs = trimStartMs,
+            trimEndMs = trimEndMs
+        )
+        val coroutineJob = viewModelScope.launch {
+            extractor.extract(configured).collect { updated ->
+                _extractionJobs.value = _extractionJobs.value.map { if (it.id == updated.id) updated else it }
+                if (updated.status == ExtractionStatus.COMPLETED && updated.outputPath != null) {
+                    val file = File(updated.outputPath)
+                    studioDao.upsertManagedFile(
+                        ManagedFileEntity(
+                            path = file.absolutePath,
+                            displayName = file.name,
+                            category = "EXTRACTED",
+                            format = updated.outputFormat.name,
+                            sizeBytes = file.length(),
+                            durationMs = if (updated.trimEndMs > updated.trimStartMs) updated.trimEndMs - updated.trimStartMs else updated.durationMs
+                        )
+                    )
+                    _statusMessage.value = "Extracted: ${file.name}"
+                    scanLibrary(false)
+                }
+            }
+        }
+        extractionJobMap[jobId] = coroutineJob
+    }
+
+    fun cancelExtraction(jobId: String) {
+        extractionJobMap[jobId]?.cancel()
+        extractionJobMap.remove(jobId)
+    }
+
+    // Audio Editor Export
+    fun exportEditedTrack(track: Track, outputName: String, trimStartMs: Long, trimEndMs: Long, fadeInMs: Long, fadeOutMs: Long, gain: Float, normalize: Boolean) {
+        viewModelScope.launch {
+            _statusMessage.value = "Rendering edited WAV…"
+            val result = editorEngine.exportEditedWav(
+                AudioEditParams(
+                    sourceUri = Uri.parse(track.contentUri),
+                    outputName = outputName,
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs,
+                    fadeInMs = fadeInMs,
+                    fadeOutMs = fadeOutMs,
+                    gainMultiplier = gain,
+                    normalizePeak = normalize
+                )
+            )
+            result.onSuccess { file ->
+                studioDao.upsertManagedFile(
+                    ManagedFileEntity(
+                        path = file.absolutePath,
+                        displayName = file.name,
+                        category = "EDITED",
+                        format = "WAV",
+                        sizeBytes = file.length(),
+                        durationMs = if (trimEndMs > trimStartMs) trimEndMs - trimStartMs else track.durationMs
+                    )
+                )
+                _statusMessage.value = "Exported: ${file.name}"
+            }.onFailure { err ->
+                _statusMessage.value = "Export failed: ${err.localizedMessage}"
+            }
+        }
+    }
+
+    // File Management
+    fun deleteManagedFile(path: String) = viewModelScope.launch {
+        runCatching { File(path).delete() }
+        studioDao.deleteManagedFile(path)
+        _statusMessage.value = "File removed."
+    }
+
+    // Preferences
+    fun setThemeMode(mode: VybeThemeMode) = viewModelScope.launch { preferencesRepo.setThemeMode(mode) }
+    fun setArtworkBgMode(mode: ArtworkBackgroundMode) = viewModelScope.launch { preferencesRepo.setArtworkBackgroundMode(mode) }
+    fun setAnimationIntensity(intensity: AnimationIntensity) = viewModelScope.launch { preferencesRepo.setAnimationIntensity(intensity) }
+    fun setCustomTheme(config: CustomThemeConfig) = viewModelScope.launch { preferencesRepo.setCustomTheme(config) }
+    fun setGapless(enabled: Boolean) = viewModelScope.launch { preferencesRepo.setGapless(enabled) }
+    fun setNormalize(enabled: Boolean) = viewModelScope.launch { preferencesRepo.setNormalize(enabled) }
+    fun setAutoScan(enabled: Boolean) = viewModelScope.launch { preferencesRepo.setAutoScan(enabled) }
+    fun clearStatusMessage() { _statusMessage.value = null }
+
+    override fun onCleared() {
+        playbackController.release()
+        super.onCleared()
+    }
+}

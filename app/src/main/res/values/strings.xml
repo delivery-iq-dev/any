@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Vybe</string>
+    <string name="playback_channel_name">Vybe Playback</string>
+    <string name="extraction_channel_name">Vybe Audio Extraction</string>
+</resources>

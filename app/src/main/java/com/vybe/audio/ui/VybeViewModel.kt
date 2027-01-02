@@ -50,7 +50,8 @@ class VybeViewModel @Inject constructor(
     private val editorEngine: AudioEditorEngine,
     private val mediaDao: MediaManagementDao,
     private val videoScanner: VideoMediaScanner,
-    private val dspExporter: DspOfflineExporter
+    private val dspExporter: DspOfflineExporter,
+    private val mediaCanvasExporter: MediaCanvasExporter
 ) : ViewModel() {
 
     val preferences: StateFlow<UserPreferences> = preferencesRepo.preferences
@@ -303,7 +304,7 @@ class VybeViewModel @Inject constructor(
     }
 
     fun getLinkedVideoForTrack(trackId: Long): VideoItem? {
-        val videoIds = mediaRelationships.value
+        val videoIds = relationships.value
             .filter { it.trackId == trackId }
             .map { it.videoId }
             .toSet()

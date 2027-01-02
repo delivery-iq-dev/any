@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -12,7 +13,15 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.vybe.audio.MainActivity
 import com.vybe.audio.core.dsp.VybeDspAudioProcessor
+import com.vybe.audio.data.preferences.VybePreferencesRepository
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -21,10 +30,24 @@ class VybePlaybackService : MediaSessionService() {
     @Inject
     lateinit var dspAudioProcessor: VybeDspAudioProcessor
 
+    @Inject
+    lateinit var preferencesRepository: VybePreferencesRepository
+
     private var mediaSession: MediaSession? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    @Volatile
+    private var keepPlayingOnSwipe: Boolean = true
 
     override fun onCreate() {
         super.onCreate()
+
+        serviceScope.launch {
+            preferencesRepository.preferences
+                .map { it.keepPlayingOnSwipe }
+                .distinctUntilChanged()
+                .collect { enabled -> keepPlayingOnSwipe = enabled }
+        }
 
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -65,7 +88,22 @@ class VybePlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = mediaSession?.player
+        if (!keepPlayingOnSwipe) {
+            player?.pause()
+            player?.stop()
+            stopSelf()
+            return
+        }
+        // Keep playing in foreground when audio is actively playing; stop only if idle.
+        if (player == null || !player.playWhenReady || player.mediaItemCount == 0 || player.playbackState == Player.STATE_ENDED) {
+            stopSelf()
+        }
+    }
+
     override fun onDestroy() {
+        serviceScope.cancel()
         mediaSession?.run {
             player.release()
             release()

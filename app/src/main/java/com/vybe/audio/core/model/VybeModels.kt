@@ -177,6 +177,7 @@ data class UserPreferences(
     val animationIntensity: AnimationIntensity = AnimationIntensity.BALANCED,
     val customTheme: CustomThemeConfig = CustomThemeConfig(),
     val gaplessPlayback: Boolean = true,
+    val keepPlayingOnSwipe: Boolean = true,
     val resumePlaybackOnStart: Boolean = true,
     val crossfadeSeconds: Int = 0,
     val defaultSleepTimerMinutes: Int = 0,

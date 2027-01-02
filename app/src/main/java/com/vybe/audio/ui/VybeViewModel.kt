@@ -1,8 +1,12 @@
 package com.vybe.audio.ui
 
+import com.vybe.audio.core.error.VybeErrorMapper
+
 import android.content.Context
 import android.net.Uri
 import com.vybe.audio.core.media.DspOfflineExporter
+import com.vybe.audio.core.media.ExportMediaMode
+import com.vybe.audio.core.media.MediaCanvasExporter
 import com.vybe.audio.core.media.DuplicateDetector
 import com.vybe.audio.core.media.M3uExporter
 import com.vybe.audio.core.media.MediaFileOperations
@@ -283,13 +287,105 @@ class VybeViewModel @Inject constructor(
             mediaDao.addEditHistory(EditHistoryEntity(trackId = track.id, action = "RENAME_FILE", details = file.name))
             _statusMessage.value = "Renamed to ${file.name}"
         }.onFailure { err ->
-            _statusMessage.value = err.localizedMessage ?: "Rename failed."
+            _statusMessage.value = VybeErrorMapper.toUserMessage(err, "Could not rename the file. Please check the name and try again.")
         }
     }
 
     fun shareTrack(context: Context, track: Track) {
-        val ok = MediaFileOperations.shareFileViaSharesheet(context, track.filePath, track.format.mimeType)
-        if (!ok) _statusMessage.value = "Could not share this file."
+        val ok = MediaFileOperations.shareTrackViaSharesheet(
+            context = context,
+            contentUriStr = track.contentUri,
+            filePath = track.filePath,
+            mimeType = track.format.mimeType,
+            displayTitle = track.title
+        )
+        if (!ok) _statusMessage.value = "Could not share this audio file."
+    }
+
+    fun getLinkedVideoForTrack(trackId: Long): VideoItem? {
+        val videoIds = mediaRelationships.value
+            .filter { it.trackId == trackId }
+            .map { it.videoId }
+            .toSet()
+        return videos.value.firstOrNull { it.id in videoIds }
+    }
+
+    fun activeEffectsSummary(): String = MediaCanvasExporter.activeEffectsSummary(dspState.value)
+
+    fun exportAndShareTrack(
+        context: Context,
+        track: Track,
+        mode: ExportMediaMode,
+        shareAfter: Boolean
+    ) = viewModelScope.launch {
+        val linkedVideo = if (mode == ExportMediaMode.AUDIO_WITH_VIDEO) {
+            getLinkedVideoForTrack(track.id)
+        } else null
+
+        _statusMessage.value = when (mode) {
+            ExportMediaMode.AUDIO_ONLY -> "Exporting audio..."
+            ExportMediaMode.AUDIO_WITH_ARTWORK -> "Rendering artwork video..."
+            ExportMediaMode.AUDIO_WITH_VIDEO -> "Combining video with audio..."
+        }
+
+        val result = mediaCanvasExporter.exportTrack(
+            track = track,
+            mode = mode,
+            dsp = dspState.value,
+            linkedVideoUri = linkedVideo?.contentUri
+        )
+
+        result.onSuccess { exported ->
+            _lastExportedPath.value = exported.outputPath
+            mediaDao.upsertExportedMedia(
+                ExportedMediaEntity(
+                    outputPath = exported.outputPath,
+                    originalTrackId = track.id,
+                    fileName = exported.fileName,
+                    format = exported.formatLabel,
+                    appliedEffectsSummary = exported.appliedEffectsSummary,
+                    sizeBytes = exported.sizeBytes,
+                    durationMs = exported.durationMs
+                )
+            )
+            studioDao.upsertManagedFile(
+                ManagedFileEntity(
+                    path = exported.outputPath,
+                    displayName = exported.fileName,
+                    category = "PROCESSED",
+                    format = exported.formatLabel,
+                    sizeBytes = exported.sizeBytes,
+                    durationMs = exported.durationMs
+                )
+            )
+            val savedFolder = if (exported.mimeType.startsWith("video/")) "Movies/Vybe" else "Music/Vybe"
+            _statusMessage.value = "Saved to $savedFolder: ${exported.fileName}"
+
+            if (shareAfter) {
+                val shared = if (exported.publicUri != null) {
+                    MediaFileOperations.shareContentUri(
+                        context = context,
+                        uri = exported.publicUri,
+                        mimeType = exported.mimeType,
+                        title = exported.fileName
+                    )
+                } else {
+                    MediaFileOperations.shareFileViaSharesheet(
+                        context = context,
+                        filePath = exported.outputPath,
+                        mimeType = exported.mimeType
+                    )
+                }
+                if (!shared) {
+                    _statusMessage.value = "Saved to $savedFolder, but sharing could not be opened."
+                }
+            }
+        }.onFailure { err ->
+            _statusMessage.value = VybeErrorMapper.toUserMessage(
+                err,
+                "Could not export this media file. Please check available storage and try again."
+            )
+        }
     }
 
     fun shareFileByPath(context: Context, path: String, mimeType: String = "audio/wav") {
@@ -330,7 +426,7 @@ class VybeViewModel @Inject constructor(
             )
             _statusMessage.value = "Exported: ${exported.fileName}"
         }.onFailure { err ->
-            _statusMessage.value = "Export failed: ${err.localizedMessage}"
+            _statusMessage.value = VybeErrorMapper.toUserMessage(err, "Could not export the file. Please check available storage and try again.")
         }
     }
 
@@ -388,6 +484,39 @@ class VybeViewModel @Inject constructor(
         val id = playlistDao.insertPlaylist(PlaylistEntity(name = name.trim()))
         playlistDao.addTrackToPlaylist(PlaylistTrackCrossRef(playlistId = id, trackId = trackId, position = 0))
         _statusMessage.value = "Added to '$name'"
+    }
+
+
+    fun associateVideoUriWithTrack(uri: Uri, name: String, track: Track) = viewModelScope.launch {
+        val vidId = -kotlin.math.abs(uri.toString().hashCode().toLong())
+        val video = VideoEntity(
+            id = vidId,
+            contentUri = uri.toString(),
+            filePath = uri.toString(),
+            fileName = name,
+            title = name.substringBeforeLast('.').ifBlank { "Linked Video" },
+            durationMs = track.durationMs,
+            width = 0,
+            height = 0,
+            sizeBytes = 0L,
+            mimeType = "video/*",
+            dateAddedSec = System.currentTimeMillis() / 1000L
+        )
+        mediaDao.upsertVideos(listOf(video))
+        mediaDao.insertRelationship(
+            MediaRelationshipEntity(
+                videoId = vidId,
+                trackId = track.id,
+                sourceFileName = name,
+                outputFileName = File(track.filePath).name,
+                sourceLocation = uri.toString(),
+                outputLocation = track.filePath,
+                extractionSettings = "Manual Link",
+                videoDurationMs = track.durationMs,
+                audioDurationMs = track.durationMs
+            )
+        )
+        _statusMessage.value = "Linked video to '${track.title}'"
     }
 
     fun associateVideoWithTrack(video: VideoItem, track: Track) = viewModelScope.launch {
@@ -496,7 +625,7 @@ class VybeViewModel @Inject constructor(
                 _statusMessage.value = "Exported ${file.name}"
             }
             .onFailure { err ->
-                _statusMessage.value = "Export failed: ${err.localizedMessage}"
+                _statusMessage.value = VybeErrorMapper.toUserMessage(err, "Could not export the file. Please check available storage and try again.")
             }
     }
 
@@ -648,6 +777,37 @@ class VybeViewModel @Inject constructor(
                             sourceType = "EXTRACTED"
                         )
                     )
+                    val videoId = -kotlin.math.abs(updated.sourceUri.hashCode().toLong())
+                    mediaDao.upsertVideos(
+                        listOf(
+                            VideoEntity(
+                                id = videoId,
+                                contentUri = updated.sourceUri,
+                                filePath = updated.sourceUri,
+                                fileName = updated.sourceName,
+                                title = updated.sourceName.substringBeforeLast('.'),
+                                durationMs = updated.durationMs,
+                                width = 0,
+                                height = 0,
+                                sizeBytes = updated.sizeBytes,
+                                mimeType = "video/*",
+                                dateAddedSec = System.currentTimeMillis() / 1000L
+                            )
+                        )
+                    )
+                    mediaDao.insertRelationship(
+                        MediaRelationshipEntity(
+                            videoId = videoId,
+                            trackId = trackId,
+                            sourceFileName = updated.sourceName,
+                            outputFileName = file.name,
+                            sourceLocation = updated.sourceUri,
+                            outputLocation = file.absolutePath,
+                            extractionSettings = "Extracted ${updated.outputFormat.name}",
+                            videoDurationMs = updated.durationMs,
+                            audioDurationMs = durMs
+                        )
+                    )
                     studioDao.upsertManagedFile(
                         ManagedFileEntity(
                             path = file.absolutePath,
@@ -700,7 +860,7 @@ class VybeViewModel @Inject constructor(
                 )
                 _statusMessage.value = "Exported: ${file.name}"
             }.onFailure { err ->
-                _statusMessage.value = "Export failed: ${err.localizedMessage}"
+                _statusMessage.value = VybeErrorMapper.toUserMessage(err, "Could not export the file. Please check available storage and try again.")
             }
         }
     }
@@ -754,7 +914,7 @@ class VybeViewModel @Inject constructor(
             }
             _statusMessage.value = "Renamed to ${newFile.name}"
         }.onFailure { err ->
-            _statusMessage.value = err.localizedMessage ?: "Rename failed."
+            _statusMessage.value = VybeErrorMapper.toUserMessage(err, "Could not rename the file. Please check the name and try again.")
         }
     }
 
@@ -770,6 +930,7 @@ class VybeViewModel @Inject constructor(
     fun setAnimationIntensity(intensity: AnimationIntensity) = viewModelScope.launch { preferencesRepo.setAnimationIntensity(intensity) }
     fun setCustomTheme(config: CustomThemeConfig) = viewModelScope.launch { preferencesRepo.setCustomTheme(config) }
     fun setGapless(enabled: Boolean) = viewModelScope.launch { preferencesRepo.setGapless(enabled) }
+    fun setKeepPlayingOnSwipe(enabled: Boolean) = viewModelScope.launch { preferencesRepo.setKeepPlayingOnSwipe(enabled) }
     fun setNormalize(enabled: Boolean) = viewModelScope.launch { preferencesRepo.setNormalize(enabled) }
     fun setAutoScan(enabled: Boolean) = viewModelScope.launch { preferencesRepo.setAutoScan(enabled) }
     fun clearStatusMessage() { _statusMessage.value = null }

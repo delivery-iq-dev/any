@@ -1,5 +1,7 @@
 package com.vybe.audio.data.media
 
+import com.vybe.audio.core.error.VybeErrorMapper
+
 import android.content.ContentUris
 import android.content.Context
 import android.media.MediaMetadataRetriever
@@ -195,7 +197,7 @@ class LocalMediaScanner @Inject constructor(
         } catch (se: SecurityException) {
             emit(ScanProgress(isScanning = false, error = "Audio permission denied. Grant media access in Settings."))
         } catch (t: Throwable) {
-            emit(ScanProgress(isScanning = false, error = t.localizedMessage ?: "Library scan failed."))
+            emit(ScanProgress(isScanning = false, error = VybeErrorMapper.toUserMessage(t, "Could not scan your media library. Please try again.")))
         }
     }.flowOn(Dispatchers.IO)
 }

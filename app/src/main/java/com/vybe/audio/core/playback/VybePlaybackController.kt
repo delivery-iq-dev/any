@@ -1,5 +1,7 @@
 package com.vybe.audio.core.playback
 
+import com.vybe.audio.core.error.VybeErrorMapper
+
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
@@ -65,7 +67,7 @@ class VybePlaybackController @Inject constructor(
 
         override fun onPlayerError(error: PlaybackException) {
             _state.value = _state.value.copy(
-                errorMessage = "Playback failed: ${error.localizedMessage ?: "Unsupported or missing audio file"}"
+                errorMessage = VybeErrorMapper.fromPlaybackException(error, isVideo = false)
             )
         }
     }

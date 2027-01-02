@@ -376,6 +376,17 @@ fun SettingsScreen(viewModel: VybeViewModel) {
                     Switch(checked = prefs.gaplessPlayback, onCheckedChange = { viewModel.setGapless(it) })
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Keep playing on swipe", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
+                        Text(
+                            "Keep audio playing when the app is swiped away from recents",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textTertiary
+                        )
+                    }
+                    Switch(checked = prefs.keepPlayingOnSwipe, onCheckedChange = { viewModel.setKeepPlayingOnSwipe(it) })
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("Audio Normalization", style = MaterialTheme.typography.bodyLarge, color = colors.textPrimary)
                     Switch(checked = prefs.normalizeAudio, onCheckedChange = { viewModel.setNormalize(it) })
                 }

@@ -29,6 +29,7 @@ class VybePreferencesRepository @Inject constructor(
         val CUSTOM_ACCENT = longPreferencesKey("custom_accent")
         val CUSTOM_INTENSITY = floatPreferencesKey("custom_intensity")
         val GAPLESS = booleanPreferencesKey("gapless")
+        val KEEP_PLAYING_ON_SWIPE = booleanPreferencesKey("keep_playing_on_swipe")
         val RESUME = booleanPreferencesKey("resume")
         val CROSSFADE = intPreferencesKey("crossfade")
         val SLEEP_TIMER = intPreferencesKey("sleep_timer")
@@ -71,6 +72,7 @@ class VybePreferencesRepository @Inject constructor(
                     visualIntensity = p[Keys.CUSTOM_INTENSITY] ?: 1.0f
                 ),
                 gaplessPlayback = p[Keys.GAPLESS] ?: true,
+                keepPlayingOnSwipe = p[Keys.KEEP_PLAYING_ON_SWIPE] ?: true,
                 resumePlaybackOnStart = p[Keys.RESUME] ?: true,
                 crossfadeSeconds = p[Keys.CROSSFADE] ?: 0,
                 defaultSleepTimerMinutes = p[Keys.SLEEP_TIMER] ?: 0,
@@ -160,6 +162,10 @@ class VybePreferencesRepository @Inject constructor(
 
     suspend fun setGapless(enabled: Boolean) {
         context.vybeDataStore.edit { it[Keys.GAPLESS] = enabled }
+    }
+
+    suspend fun setKeepPlayingOnSwipe(enabled: Boolean) {
+        context.vybeDataStore.edit { it[Keys.KEEP_PLAYING_ON_SWIPE] = enabled }
     }
 
     suspend fun setNormalize(enabled: Boolean) {

@@ -78,6 +78,21 @@ fun LibraryScreen(
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) viewModel.scanLibrary(full = true)
     }
+    val videoPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_VIDEO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+    val videoPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) viewModel.scanVideos()
+    }
+    val directVideoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = assocTrack
+        if (uri != null && target != null) {
+            viewModel.associateVideoUriWithTrack(uri, uri.lastPathSegment?.substringAfterLast('/') ?: "video", target)
+            assocTrack = null
+        }
+    }
 
     val displayedTracks = remember(tracks, searchQuery, sortBy, filterBy) {
         val base = tracks.filter { t ->
@@ -258,7 +273,7 @@ fun LibraryScreen(
                     )
                 }
                 "Videos" -> {
-                    item { VybePillButton(label = "Scan Device Videos", active = true, onClick = { viewModel.scanVideos() }) }
+                    item { VybePillButton(label = "Scan Device Videos", active = true, onClick = { videoPermLauncher.launch(videoPermission) }) }
                     if (videos.isEmpty()) {
                         item {
                             VybeSurfaceCard(onClick = { viewModel.scanVideos() }) {
@@ -433,9 +448,9 @@ fun LibraryScreen(
             onDismissRequest = { assocTrack = null },
             title = { Text("Link Video") },
             text = {
-                if (videos.isEmpty()) {
-                    Text("Scan videos in the Videos tab first.")
-                } else {
+                VybePillButton("Pick Video from Device", active = true, onClick = { directVideoPicker.launch(arrayOf("video/*")) })
+                Spacer(Modifier.height(8.dp))
+                if (videos.isNotEmpty()) {
                     Column {
                         videos.take(6).forEach { vid ->
                             TextButton(onClick = {

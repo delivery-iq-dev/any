@@ -1,5 +1,7 @@
 package com.vybe.audio.core.media
 
+import com.vybe.audio.core.error.VybeErrorMapper
+
 import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -177,7 +179,7 @@ class VideoToAudioExtractor @Inject constructor(
             emit(
                 job.copy(
                     status = ExtractionStatus.FAILED,
-                    errorMessage = t.localizedMessage ?: "Failed to extract audio stream."
+                    errorMessage = VybeErrorMapper.toUserMessage(t, "Could not extract audio from this video. Please try another file.")
                 )
             )
         } finally {

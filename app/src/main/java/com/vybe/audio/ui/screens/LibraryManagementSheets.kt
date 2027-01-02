@@ -26,6 +26,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.vybe.audio.core.designsystem.*
+import com.vybe.audio.core.media.ArtworkStorageHelper
+import com.vybe.audio.core.media.ExportMediaMode
 import com.vybe.audio.core.model.*
 import com.vybe.audio.ui.VybeViewModel
 
@@ -43,11 +45,13 @@ fun TrackContextActionSheet(
     val context = LocalContext.current
     val colors = VybeThemeAccess.colors
     var showPlaylistDialog by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
 
     val artworkPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let {
-            viewModel.setCustomTrackArtwork(track.id, it.toString())
+            val saved = ArtworkStorageHelper.persistArtworkUri(context, "track_${track.id}", it.toString())
+            if (saved != null) viewModel.setCustomTrackArtwork(track.id, saved)
             onDismiss()
         }
     }
@@ -105,10 +109,8 @@ fun TrackContextActionSheet(
             Spacer(Modifier.height(10.dp))
             Text("EXPORT & SHARE", style = MaterialTheme.typography.labelSmall, color = colors.textTertiary)
             SheetActionRow(Icons.Rounded.Share, "Share Original Audio") { viewModel.shareTrack(context, track); onDismiss() }
-            SheetActionRow(Icons.Rounded.GraphicEq, "Export Processed Audio (Sound Lab)") {
-                viewModel.playTrack(track)
-                viewModel.exportProcessedCurrentTrack()
-                onDismiss()
+            SheetActionRow(Icons.Rounded.GraphicEq, "Export / Share (Sound Lab)") {
+                showExportDialog = true
             }
 
             Spacer(Modifier.height(10.dp))
@@ -123,6 +125,93 @@ fun TrackContextActionSheet(
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+
+    if (showExportDialog) {
+        val hasArtwork = !track.artworkUri.isNullOrBlank()
+        val hasVideo = viewModel.getLinkedVideoForTrack(track.id) != null
+        val fxSummary = viewModel.activeEffectsSummary()
+        var selectedMode by remember {
+            mutableStateOf(ExportMediaMode.AUDIO_ONLY)
+        }
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("Export & Share") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Sound Lab: $fxSummary",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                    ExportMediaMode.entries.forEach { mode ->
+                        val enabled = when (mode) {
+                            ExportMediaMode.AUDIO_ONLY -> true
+                            ExportMediaMode.AUDIO_WITH_ARTWORK -> hasArtwork
+                            ExportMediaMode.AUDIO_WITH_VIDEO -> hasVideo
+                        }
+                        val hint = when {
+                            mode == ExportMediaMode.AUDIO_WITH_ARTWORK && !hasArtwork -> "No artwork available for this track"
+                            mode == ExportMediaMode.AUDIO_WITH_VIDEO && !hasVideo -> "No linked video for this track"
+                            else -> mode.description
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = enabled) { selectedMode = mode },
+                            shape = RoundedCornerShape(12.dp),
+                            color = when {
+                                !enabled -> colors.surface.copy(alpha = 0.35f)
+                                selectedMode == mode -> colors.accent.copy(alpha = 0.18f)
+                                else -> colors.surface
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                RadioButton(
+                                    selected = selectedMode == mode,
+                                    onClick = if (enabled) ({ selectedMode = mode }) else null,
+                                    enabled = enabled
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (enabled) colors.textPrimary else colors.textTertiary
+                                    )
+                                    Text(
+                                        text = hint,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textTertiary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        viewModel.exportAndShareTrack(context, track, selectedMode, shareAfter = false)
+                        showExportDialog = false
+                        onDismiss()
+                    }) { Text("Save") }
+                    TextButton(onClick = {
+                        viewModel.exportAndShareTrack(context, track, selectedMode, shareAfter = true)
+                        showExportDialog = false
+                        onDismiss()
+                    }) { Text("Save & Share") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showPlaylistDialog) {
@@ -175,10 +264,14 @@ fun TrackDetailAndEditSheet(
     var bpm by remember(track.id) { mutableStateOf("") }
     var customArtwork by remember(track.id) { mutableStateOf(track.artworkUri) }
 
+    val ctxForArt = LocalContext.current
     val artworkPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let {
-            customArtwork = it.toString()
-            viewModel.setCustomTrackArtwork(track.id, it.toString())
+            val saved = ArtworkStorageHelper.persistArtworkUri(ctxForArt, "track_${track.id}", it.toString())
+            if (saved != null) {
+                customArtwork = saved
+                viewModel.setCustomTrackArtwork(track.id, saved)
+            }
         }
     }
 
@@ -300,7 +393,10 @@ fun AlbumDetailSheet(
     var newArtist by remember(album.id) { mutableStateOf(album.artist) }
 
     val artworkPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let { viewModel.setCustomAlbumArtwork(album.id, it.toString()) }
+        uri?.let {
+            val saved = ArtworkStorageHelper.persistArtworkUri(context, "album_${album.id}", it.toString())
+            if (saved != null) viewModel.setCustomAlbumArtwork(album.id, saved)
+        }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.obsidian, contentColor = colors.textPrimary) {
